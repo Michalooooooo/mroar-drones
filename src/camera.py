@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 import pandas as pd
 
@@ -32,6 +33,13 @@ class Camera:
             ],
             dtype=np.float64,
         )
+
+    def project_points(self, points):
+        pts = np.asarray(points, dtype=np.float32).reshape(-1, 1, 3)
+        projected, _ = cv2.projectPoints(
+            pts, self.rvec, self.tvec, self.camera_matrix, None
+        )
+        return projected
 
 
 def load_cameras(csv_path, focal_length=FOCAL_LENGTH_DEFAULT):
