@@ -8,3 +8,5 @@ venv/
 *.mp4
 *.csv
 *.pdf
+*.png
+*.jpg

@@ -1,9 +1,11 @@
 from pathlib import Path
 import cv2
+import matplotlib.pyplot as plt
 import numpy as np
 
 from src.camera import load_cameras
 from src.drone import load_drones
+from src.fitness import compute_fitness
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data" / "S1"
@@ -12,6 +14,8 @@ CSV_DIR = DATA_DIR / "CSV"
 CAMERA_CSV = CSV_DIR / "camera_data.csv"
 DRONE1_CSV = CSV_DIR / "dron1_pos.csv"
 DRONE2_CSV = CSV_DIR / "dron2_pos.csv"
+
+OUTPUT_PLOT_PATH = BASE_DIR / "output" / "fitness_per_frame.png"
 
 TILE_W = 960
 TILE_H = 540
@@ -64,6 +68,44 @@ def build_grid_2x2(frames, cam_order, tile_w=TILE_W, tile_h=TILE_H):
     return cv2.vconcat([top_row, bottom_row])
 
 
+def plot_fitness_history(history, output_path=OUTPUT_PLOT_PATH):
+    if not history["frames"]:
+        print("Brak zebranych danych do wygenerowania wykresu.")
+        return
+
+    frames = history["frames"]
+
+    fig, ax = plt.subplots(figsize=(12, 6), dpi=150)
+
+    ax.plot(
+        frames,
+        history["drone_1"],
+        linewidth=1.6,
+        color="tab:green",
+        label="Dron 1",
+    )
+    ax.plot(
+        frames,
+        history["drone_2"],
+        linewidth=1.6,
+        color="tab:orange",
+        label="Dron 2",
+    )
+
+    ax.set_title("Wartość funkcji dopasowania w kolejnych klatkach")
+    ax.set_xlabel("Numer klatki")
+    ax.set_ylabel("Wartość funkcji dopasowania")
+    ax.set_ylim(0.0, 1.05)
+    ax.grid(True, linestyle="--", alpha=0.5)
+    ax.legend(loc="best")
+
+    fig.tight_layout()
+    fig.savefig(output_path)
+    print(f"Zapisano wykres do: {output_path}")
+    plt.show()
+    plt.close(fig)
+
+
 def main():
     cameras = load_cameras(CAMERA_CSV)
     drones = load_drones(DRONE1_CSV, DRONE2_CSV)
@@ -83,9 +125,15 @@ def main():
             history=500, varThreshold=16, detectShadows=False
         )
 
-    win_name = "Wszystkie kamery - maska MOG2 i ocena dopasowania BBox"
+    win_name = "Wszystkie kamery - funkcja dopasowania i maska MOG2"
     cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win_name, TILE_W * 2, TILE_H * 2)
+
+    history = {
+        "frames": [],
+        "drone_1": [],
+        "drone_2": [],
+    }
 
     frame_idx = 0
     while True:
@@ -105,25 +153,60 @@ def main():
         for drone in drones:
             drone.update_position(frame_idx)
 
-        grid_frames = {}
+        fg_masks = {}
+        resized_frames = {}
         for cam_id, cam in cameras.items():
             resized = cv2.resize(
                 frames[cam_id], (cam.width, cam.height), interpolation=cv2.INTER_LINEAR
             )
-            fg_mask = extract_foreground_mask(resized, subtractors[cam_id], morph_kernel)
-            vis = overlay_motion_mask(resized, fg_mask)
+            resized_frames[cam_id] = resized
+            fg_masks[cam_id] = extract_foreground_mask(
+                resized, subtractors[cam_id], morph_kernel
+            )
+
+        fitness_per_drone = {}
+        for drone in drones:
+            fitness_per_drone[drone.drone_id] = compute_fitness(
+                positions=drone.position,
+                masks_by_camera=fg_masks,
+                cameras=cameras,
+                length=drone.length,
+                height=drone.height,
+            )
+
+        joint_fitness = compute_fitness(
+            positions=[drone.position for drone in drones],
+            masks_by_camera=fg_masks,
+            cameras=cameras,
+        )
+
+        history["frames"].append(frame_idx)
+        history["drone_1"].append(fitness_per_drone.get(1, np.nan))
+        history["drone_2"].append(fitness_per_drone.get(2, np.nan))
+
+        print(
+            f"Klatka {frame_idx:04d} | "
+            + " | ".join(
+                f"Dron {d_id}: {val:.4f}" for d_id, val in fitness_per_drone.items()
+            )
+            + f" | Sredni fitness: {joint_fitness:.4f}"
+        )
+
+        grid_frames = {}
+        for cam_id, cam in cameras.items():
+            vis = overlay_motion_mask(resized_frames[cam_id], fg_masks[cam_id])
 
             for drone in drones:
                 color = (0, 255, 0) if drone.drone_id == 1 else (0, 165, 255)
-                coverage = drone.evaluate_motion_coverage(fg_mask, cam)
+                coverage = drone.evaluate_motion_coverage(fg_masks[cam_id], cam)
                 drone.draw_on_image(vis, cam, color=color, coverage=coverage)
 
             cv2.putText(
                 vis,
-                cam_id,
+                f"{cam_id} | fitness: {joint_fitness:.3f}",
                 (24, 42),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                1.0,
+                0.95,
                 (255, 255, 255),
                 2,
             )
@@ -144,6 +227,8 @@ def main():
     for cap in captures.values():
         cap.release()
     cv2.destroyAllWindows()
+
+    plot_fitness_history(history, OUTPUT_PLOT_PATH)
 
 
 if __name__ == "__main__":
