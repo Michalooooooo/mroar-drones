@@ -5,7 +5,7 @@ import numpy as np
 
 from src.camera import load_cameras
 from src.drone import load_drones
-from src.fitness import compute_fitness
+from src.pso import PSOConfig, PSOOptimizer
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data" / "S1"
@@ -15,7 +15,7 @@ CAMERA_CSV = CSV_DIR / "camera_data.csv"
 DRONE1_CSV = CSV_DIR / "dron1_pos.csv"
 DRONE2_CSV = CSV_DIR / "dron2_pos.csv"
 
-OUTPUT_PLOT_PATH = BASE_DIR / "output" / "fitness_per_frame.png"
+OUTPUT_ERROR_PLOT_PATH = BASE_DIR / "tracking_error_per_frame.png"
 
 TILE_W = 960
 TILE_H = 540
@@ -37,11 +37,11 @@ def overlay_motion_mask(image, fg_mask):
 
 def draw_legend(img):
     cv2.circle(img, (30, 82), 7, (0, 255, 0), -1)
-    cv2.putText(img, "dron 1", (46, 88), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+    cv2.putText(img, "dron 1 (CSV)", (46, 88), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
 
     cv2.circle(img, (30, 114), 7, (0, 165, 255), -1)
     cv2.putText(
-        img, "dron 2", (46, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2
+        img, "dron 2 (CSV)", (46, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2
     )
 
     cv2.rectangle(img, (23, 138), (37, 152), (255, 0, 255), -1)
@@ -68,40 +68,61 @@ def build_grid_2x2(frames, cam_order, tile_w=TILE_W, tile_h=TILE_H):
     return cv2.vconcat([top_row, bottom_row])
 
 
-def plot_fitness_history(history, output_path=OUTPUT_PLOT_PATH):
-    if not history["frames"]:
-        print("Brak zebranych danych do wygenerowania wykresu.")
+def print_error_summary(error_history, drone_ids):
+    if not error_history["frames"]:
+        print("Brak danych o błędach śledzenia do podsumowania.")
         return
 
-    frames = history["frames"]
+    print("\n=== Podsumowanie błędów śledzenia PSO (w metrach) ===")
+    for d_id in drone_ids:
+        arr = np.asarray(error_history["per_drone"][d_id], dtype=float)
+        print(
+            f"Dron {d_id} -> średnia: {np.nanmean(arr):.4f} m | "
+            f"odch. std.: {np.nanstd(arr):.4f} m"
+        )
 
+    mean_arr = np.asarray(error_history["mean_all_drones"], dtype=float)
+    print(
+        f"Średnia po wszystkich dronach -> średnia: {np.nanmean(mean_arr):.4f} m | "
+        f"odch. std.: {np.nanstd(mean_arr):.4f} m"
+    )
+
+
+def plot_error_history(error_history, drone_ids, output_path=OUTPUT_ERROR_PLOT_PATH):
+    if not error_history["frames"]:
+        return
+
+    frames = error_history["frames"]
     fig, ax = plt.subplots(figsize=(12, 6), dpi=150)
 
+    colors = {1: "tab:green", 2: "tab:orange"}
+    for d_id in drone_ids:
+        ax.plot(
+            frames,
+            error_history["per_drone"][d_id],
+            linewidth=1.5,
+            color=colors.get(d_id),
+            label=f"Błąd - Dron {d_id} [m]",
+        )
+
     ax.plot(
         frames,
-        history["drone_1"],
-        linewidth=1.6,
-        color="tab:green",
-        label="Dron 1",
-    )
-    ax.plot(
-        frames,
-        history["drone_2"],
-        linewidth=1.6,
-        color="tab:orange",
-        label="Dron 2",
+        error_history["mean_all_drones"],
+        linewidth=1.8,
+        linestyle="--",
+        color="tab:blue",
+        label="Średni błąd (wszystkie drony) [m]",
     )
 
-    ax.set_title("Wartość funkcji dopasowania w kolejnych klatkach")
+    ax.set_title("Błąd estymacji pozycji 3D (PSO vs CSV) w kolejnych klatkach")
     ax.set_xlabel("Numer klatki")
-    ax.set_ylabel("Wartość funkcji dopasowania")
-    ax.set_ylim(0.0, 1.05)
+    ax.set_ylabel("Błąd euklidesowy [m]")
     ax.grid(True, linestyle="--", alpha=0.5)
     ax.legend(loc="best")
 
     fig.tight_layout()
     fig.savefig(output_path)
-    print(f"Zapisano wykres do: {output_path}")
+    print(f"Zapisano wykres błędów śledzenia do: {output_path}")
     plt.show()
     plt.close(fig)
 
@@ -110,6 +131,29 @@ def main():
     cameras = load_cameras(CAMERA_CSV)
     drones = load_drones(DRONE1_CSV, DRONE2_CSV)
     cam_order = list(cameras.keys())
+    drone_ids = [drone.drone_id for drone in drones]
+
+    pso_cfg = PSOConfig(
+        num_particles=30,
+        num_iterations=25,
+        num_drones=len(drones),
+        length=drones[0].length if drones else 0.35,
+        height=drones[0].height if drones else 0.15,
+        seed=42,
+    )
+    optimizer = PSOOptimizer(
+        num_particles=pso_cfg.num_particles,
+        num_iterations=pso_cfg.num_iterations,
+        num_drones=pso_cfg.num_drones,
+        w=pso_cfg.w,
+        c1=pso_cfg.c1,
+        c2=pso_cfg.c2,
+        variance=pso_cfg.variance,
+        max_velocity=pso_cfg.max_velocity,
+        length=pso_cfg.length,
+        height=pso_cfg.height,
+        seed=pso_cfg.seed,
+    )
 
     captures = {}
     subtractors = {}
@@ -125,17 +169,19 @@ def main():
             history=500, varThreshold=16, detectShadows=False
         )
 
-    win_name = "Wszystkie kamery - funkcja dopasowania i maska MOG2"
+    win_name = "Wszystkie kamery - PSO 3D i blad sledzenia"
     cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win_name, TILE_W * 2, TILE_H * 2)
 
-    history = {
+    error_history = {
         "frames": [],
-        "drone_1": [],
-        "drone_2": [],
+        "per_drone": {d_id: [] for d_id in drone_ids},
+        "mean_all_drones": [],
     }
 
+    prev_gbest = None
     frame_idx = 0
+
     while True:
         frames = {}
         all_ok = True
@@ -164,32 +210,35 @@ def main():
                 resized, subtractors[cam_id], morph_kernel
             )
 
-        fitness_per_drone = {}
-        for drone in drones:
-            fitness_per_drone[drone.drone_id] = compute_fitness(
-                positions=drone.position,
-                masks_by_camera=fg_masks,
-                cameras=cameras,
-                length=drone.length,
-                height=drone.height,
-            )
+        ref_positions = np.array(
+            [np.asarray(drone.position, dtype=np.float32) for drone in drones],
+            dtype=np.float32,
+        )
+        init_state = ref_positions if prev_gbest is None else prev_gbest
 
-        joint_fitness = compute_fitness(
-            positions=[drone.position for drone in drones],
+        gbest, best_fitness = optimizer.optimize(
+            init_state=init_state,
             masks_by_camera=fg_masks,
             cameras=cameras,
         )
+        prev_gbest = gbest.copy()
 
-        history["frames"].append(frame_idx)
-        history["drone_1"].append(fitness_per_drone.get(1, np.nan))
-        history["drone_2"].append(fitness_per_drone.get(2, np.nan))
+        frame_errors = {}
+        for idx, drone in enumerate(drones):
+            err = float(np.linalg.norm(gbest[idx] - ref_positions[idx]))
+            frame_errors[drone.drone_id] = err
+            error_history["per_drone"][drone.drone_id].append(err)
+
+        mean_err = float(np.mean(list(frame_errors.values())))
+        error_history["frames"].append(frame_idx)
+        error_history["mean_all_drones"].append(mean_err)
 
         print(
-            f"Klatka {frame_idx:04d} | "
+            f"Klatka {frame_idx:04d} | fitness={best_fitness:.4f} | "
             + " | ".join(
-                f"Dron {d_id}: {val:.4f}" for d_id, val in fitness_per_drone.items()
+                f"błąd D{d_id}: {frame_errors[d_id]:.3f} m" for d_id in drone_ids
             )
-            + f" | Sredni fitness: {joint_fitness:.4f}"
+            + f" | średni błąd: {mean_err:.3f} m"
         )
 
         grid_frames = {}
@@ -203,10 +252,10 @@ def main():
 
             cv2.putText(
                 vis,
-                f"{cam_id} | fitness: {joint_fitness:.3f}",
+                f"{cam_id} | fit: {best_fitness:.3f} | err: {mean_err:.2f}m",
                 (24, 42),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.95,
+                0.85,
                 (255, 255, 255),
                 2,
             )
@@ -228,7 +277,8 @@ def main():
         cap.release()
     cv2.destroyAllWindows()
 
-    plot_fitness_history(history, OUTPUT_PLOT_PATH)
+    print_error_summary(error_history, drone_ids)
+    plot_error_history(error_history, drone_ids, OUTPUT_ERROR_PLOT_PATH)
 
 
 if __name__ == "__main__":
