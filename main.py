@@ -17,6 +17,20 @@ TILE_W = 960
 TILE_H = 540
 
 
+def extract_foreground_mask(frame, bg_subtractor, kernel):
+    fg_mask = bg_subtractor.apply(frame)
+    _, fg_mask = cv2.threshold(fg_mask, 200, 255, cv2.THRESH_BINARY)
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_OPEN, kernel)
+    fg_mask = cv2.morphologyEx(fg_mask, cv2.MORPH_CLOSE, kernel)
+    return fg_mask
+
+
+def overlay_motion_mask(image, fg_mask):
+    motion_overlay = np.zeros_like(image)
+    motion_overlay[fg_mask > 0] = (255, 0, 255)
+    return cv2.addWeighted(image, 1.0, motion_overlay, 0.35, 0)
+
+
 def draw_legend(img):
     cv2.circle(img, (30, 82), 7, (0, 255, 0), -1)
     cv2.putText(img, "dron 1", (46, 88), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
@@ -24,6 +38,11 @@ def draw_legend(img):
     cv2.circle(img, (30, 114), 7, (0, 165, 255), -1)
     cv2.putText(
         img, "dron 2", (46, 120), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 165, 255), 2
+    )
+
+    cv2.rectangle(img, (23, 138), (37, 152), (255, 0, 255), -1)
+    cv2.putText(
+        img, "maska MOG2", (46, 151), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 0, 255), 2
     )
 
 
@@ -51,14 +70,20 @@ def main():
     cam_order = list(cameras.keys())
 
     captures = {}
+    subtractors = {}
+    morph_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
     for cam_id in cam_order:
         video_path = DATA_DIR / f"{cam_id}.avi"
         cap = cv2.VideoCapture(str(video_path))
         if not cap.isOpened():
             raise RuntimeError(f"Nie udalo sie otworzyc pliku wideo: {video_path}")
         captures[cam_id] = cap
+        subtractors[cam_id] = cv2.createBackgroundSubtractorMOG2(
+            history=500, varThreshold=16, detectShadows=False
+        )
 
-    win_name = "Wszystkie kamery - prostokaty i pozycje dronow"
+    win_name = "Wszystkie kamery - maska MOG2 i ocena dopasowania BBox"
     cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win_name, TILE_W * 2, TILE_H * 2)
 
@@ -82,13 +107,16 @@ def main():
 
         grid_frames = {}
         for cam_id, cam in cameras.items():
-            vis = cv2.resize(
+            resized = cv2.resize(
                 frames[cam_id], (cam.width, cam.height), interpolation=cv2.INTER_LINEAR
             )
+            fg_mask = extract_foreground_mask(resized, subtractors[cam_id], morph_kernel)
+            vis = overlay_motion_mask(resized, fg_mask)
 
             for drone in drones:
                 color = (0, 255, 0) if drone.drone_id == 1 else (0, 165, 255)
-                drone.draw_on_image(vis, cam, color=color)
+                coverage = drone.evaluate_motion_coverage(fg_mask, cam)
+                drone.draw_on_image(vis, cam, color=color, coverage=coverage)
 
             cv2.putText(
                 vis,

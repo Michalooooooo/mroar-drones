@@ -27,10 +27,11 @@ class Drone:
         )
         return self.position
 
-    def get_bbox_corners_3d(self):
+    def get_bbox_corners_3d(self, position=None):
+        pos = self.position if position is None else np.asarray(position, dtype=np.float64)
         half_l = self.length / 2.0
         half_h = self.height / 2.0
-        x, y, z = self.position
+        x, y, z = pos
 
         return np.array(
             [
@@ -42,14 +43,38 @@ class Drone:
             dtype=np.float32,
         )
 
-    def draw_on_image(self, image, camera, color=(0, 255, 0)):
-        corners_3d = self.get_bbox_corners_3d()
+    def get_projected_bbox(self, camera, image_shape=None, position=None):
+        corners_3d = self.get_bbox_corners_3d(position=position)
         proj_corners = camera.project_points(corners_3d).reshape(-1, 2)
 
         xs = np.round(proj_corners[:, 0]).astype(int)
         ys = np.round(proj_corners[:, 1]).astype(int)
         x_min, x_max = int(xs.min()), int(xs.max())
         y_min, y_max = int(ys.min()), int(ys.max())
+
+        if image_shape is not None:
+            h, w = image_shape[:2]
+            x_min = max(0, min(w - 1, x_min))
+            y_min = max(0, min(h - 1, y_min))
+            x_max = max(0, min(w - 1, x_max))
+            y_max = max(0, min(h - 1, y_max))
+
+        return x_min, y_min, x_max, y_max
+
+    def evaluate_motion_coverage(self, fg_mask, camera, position=None):
+        x_min, y_min, x_max, y_max = self.get_projected_bbox(
+            camera, image_shape=fg_mask.shape, position=position
+        )
+        if x_max <= x_min or y_max <= y_min:
+            return 0.0
+
+        roi = fg_mask[y_min:y_max, x_min:x_max]
+        white_pixels = int(np.count_nonzero(roi > 0))
+        total_pixels = int(roi.size)
+        return (white_pixels / float(total_pixels)) if total_pixels > 0 else 0.0
+
+    def draw_on_image(self, image, camera, color=(0, 255, 0), coverage=None):
+        x_min, y_min, x_max, y_max = self.get_projected_bbox(camera, image_shape=image.shape)
 
         cv2.rectangle(image, (x_min, y_min), (x_max, y_max), color, 3)
 
@@ -62,7 +87,10 @@ class Drone:
             f"ID {self.drone_id}: "
             f"({self.position[0]:.2f}, {self.position[1]:.2f}, {self.position[2]:.2f})"
         )
-        font_scale = 1.0
+        if coverage is not None:
+            label += f" | MOG2: {coverage * 100:.1f}%"
+
+        font_scale = 0.95
         thickness = 2
         (_, text_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
         text_y = y_min - 12 if y_min - 12 > text_h + 10 else y_max + text_h + 12
