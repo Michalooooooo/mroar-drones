@@ -1,3 +1,4 @@
+import cv2
 import numpy as np
 import pandas as pd
 
@@ -25,6 +26,67 @@ class Drone:
             dtype=np.float64,
         )
         return self.position
+
+    def get_bbox_corners_3d(self):
+        half_l = self.length / 2.0
+        half_h = self.height / 2.0
+        x, y, z = self.position
+
+        return np.array(
+            [
+                [x - half_l, y, z - half_h],
+                [x + half_l, y, z - half_h],
+                [x + half_l, y, z + half_h],
+                [x - half_l, y, z + half_h],
+            ],
+            dtype=np.float32,
+        )
+
+    def draw_on_image(self, image, camera, color=(0, 255, 0)):
+        corners_3d = self.get_bbox_corners_3d()
+        proj_corners = camera.project_points(corners_3d).reshape(-1, 2)
+
+        xs = np.round(proj_corners[:, 0]).astype(int)
+        ys = np.round(proj_corners[:, 1]).astype(int)
+        x_min, x_max = int(xs.min()), int(xs.max())
+        y_min, y_max = int(ys.min()), int(ys.max())
+
+        cv2.rectangle(image, (x_min, y_min), (x_max, y_max), color, 3)
+
+        center_proj = camera.project_points([self.position]).reshape(-1, 2)[0]
+        u = int(round(center_proj[0]))
+        v = int(round(center_proj[1]))
+        cv2.circle(image, (u, v), 6, color, -1)
+
+        label = (
+            f"ID {self.drone_id}: "
+            f"({self.position[0]:.2f}, {self.position[1]:.2f}, {self.position[2]:.2f})"
+        )
+        font_scale = 1.0
+        thickness = 2
+        (_, text_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, thickness)
+        text_y = y_min - 12 if y_min - 12 > text_h + 10 else y_max + text_h + 12
+
+        cv2.putText(
+            image,
+            label,
+            (x_min, text_y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            (0, 0, 0),
+            thickness + 3,
+            cv2.LINE_AA,
+        )
+        cv2.putText(
+            image,
+            label,
+            (x_min, text_y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            color,
+            thickness,
+            cv2.LINE_AA,
+        )
 
 
 def load_drones(drone1_csv, drone2_csv):

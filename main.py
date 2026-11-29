@@ -58,7 +58,7 @@ def main():
             raise RuntimeError(f"Nie udalo sie otworzyc pliku wideo: {video_path}")
         captures[cam_id] = cap
 
-    win_name = "Wszystkie kamery - rzutowanie pozycji dronow"
+    win_name = "Wszystkie kamery - prostokaty i pozycje dronow"
     cv2.namedWindow(win_name, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win_name, TILE_W * 2, TILE_H * 2)
 
@@ -87,13 +87,8 @@ def main():
             )
 
             for drone in drones:
-                pts_2d = cam.project_points([drone.position])
-                u = int(round(pts_2d[0][0][0]))
-                v = int(round(pts_2d[0][0][1]))
                 color = (0, 255, 0) if drone.drone_id == 1 else (0, 165, 255)
-
-                cv2.circle(vis, (u, v), 9, color, 2)
-                cv2.circle(vis, (u, v), 2, color, -1)
+                drone.draw_on_image(vis, cam, color=color)
 
             cv2.putText(
                 vis,
